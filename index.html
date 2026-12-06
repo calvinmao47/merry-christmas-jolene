@@ -65,6 +65,17 @@
       border-color: rgba(120, 235, 220, 0.65);
       color: #c8fff8;
     }
+    @media (max-width: 640px) {
+      .controls {
+        right: 12px;
+        bottom: 12px;
+        gap: 6px;
+      }
+      .btn {
+        padding: 5px 10px;
+        font-size: 11px;
+      }
+    }
   </style>
 </head>
 <body>
@@ -459,7 +470,17 @@
         { x0: 0.8, xPeak: 0.91, x1: 1.03, h: 0.092 },
       ];
 
-      // ===== 3D Projection =====
+      // ===== 3D Projection & Unified Scale Metrics =====
+      function getViewMetrics() {
+        const isPortrait = W < H;
+        const camDist = 2.45;
+        const fov = isPortrait ? Math.min(W * 2.25, H * 1.28) : Math.min(W, H) * 1.48;
+        const treePixelH = fov / camDist; // ~435px on 1280x720, ~358px on 390x844
+        const horizonY = isPortrait ? H * 0.63 : H * 0.66;
+        const centerY = isPortrait ? H * 0.495 : H * 0.515;
+        return { isPortrait, camDist, fov, treePixelH, horizonY, centerY };
+      }
+
       // Projects a 3D tree-space point (x, y, z) to screen coordinates
       function project3D(x, y, z, rotY) {
         const cosR = Math.cos(rotY);
@@ -477,13 +498,12 @@
         const py = cy * cosP - rz * sinP;
         const pz = cy * sinP + rz * cosP;
 
-        const camDist = 2.45;
-        const fov = W < H ? Math.min(W * 1.68, H * 1.15) : Math.min(W, H) * 1.48;
+        const { camDist, fov, centerY } = getViewMetrics();
         const depth = camDist + pz;
         const scale = fov / Math.max(0.4, depth);
 
         const screenX = W * 0.5 + rx * scale;
-        const screenY = H * 0.515 - py * scale;
+        const screenY = centerY - py * scale;
         return { x: screenX, y: screenY, z: rz, scale, depth };
       }
 
@@ -501,7 +521,7 @@
 
       // ===== Drawing Subroutines =====
       function drawSkyAndGround(t) {
-        const horizonY = H * 0.66;
+        const { horizonY } = getViewMetrics();
 
         // Deep midnight-navy night sky
         const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
@@ -682,15 +702,21 @@
         ctx.globalCompositeOperation = "screen";
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
+        const isPortrait = W < H;
+        // Keep natural wide wave proportions on portrait mobile instead of squishing horizontally
+        const drawW = isPortrait ? W * 1.55 : W;
+        const drawX = (W - drawW) * 0.5;
+        const skyDrawH = isPortrait ? horizonY * 0.72 : horizonY * 0.96;
         if (!isReflection) {
           ctx.globalAlpha = 0.88;
-          ctx.drawImage(auroraCanvas, 0, 0, W, horizonY * 0.96);
+          ctx.drawImage(auroraCanvas, drawX, isPortrait ? H * 0.03 : 0, drawW, skyDrawH);
         } else {
           // Soft flipped aurora reflection on the frozen ice plane
           ctx.globalAlpha = 0.28;
-          ctx.translate(0, horizonY + (H - horizonY));
+          const refH = isPortrait ? (H - horizonY) * 0.78 : H - horizonY;
+          ctx.translate(0, horizonY + refH);
           ctx.scale(1, -1);
-          ctx.drawImage(auroraCanvas, 0, 0, W, H - horizonY);
+          ctx.drawImage(auroraCanvas, drawX, 0, drawW, refH);
         }
         ctx.restore();
       }
@@ -710,32 +736,39 @@
       function drawBackgroundCode(t) {
         if (!showCode) return;
         ctx.save();
-        const fontSize = Math.max(10.5, Math.min(13.5, W * 0.0095));
-        const lineHeight = fontSize * 1.48;
-        const startX = Math.max(24, W * 0.045);
-        const startY = H * 0.095;
+        const isPortrait = W < H;
+        const fontSize = isPortrait
+          ? Math.max(9, Math.min(11, W * 0.024))
+          : Math.max(10.5, Math.min(13.5, W * 0.0095));
+        const lineHeight = fontSize * 1.46;
+        const startX = isPortrait ? Math.max(14, W * 0.04) : Math.max(24, W * 0.045);
+        const startY = isPortrait ? H * 0.055 : H * 0.095;
+        const maxCodeY = isPortrait ? H * 0.42 : H * 0.72;
+        const fadeStartY = isPortrait ? H * 0.30 : H * 0.56;
+        const fadeSpan = Math.max(1, maxCodeY - fadeStartY);
+        const alphaMult = isPortrait ? 0.78 : 1.0;
 
         ctx.font = `300 ${fontSize}px "SF Mono", "Cascadia Code", Consolas, Monaco, Menlo, monospace`;
         ctx.textBaseline = "top";
 
-        // Gentle vertical drift
+        // Gentle fade in
         const fadeIn = easeOutCubic(Math.min(1, t / 1.8));
         for (let i = 0; i < CODE_LINES.length; i++) {
           const line = CODE_LINES[i];
           if (!line) continue;
           const y = startY + i * lineHeight;
-          if (y > H * 0.72) break;
+          if (y > maxCodeY) break;
 
-          // Subtle vertical vignette fade near top & horizon
-          const vFade = y < H * 0.56 ? 1 : Math.max(0, 1 - (y - H * 0.56) / (H * 0.16));
+          // Subtle vertical vignette fade near horizon
+          const vFade = y < fadeStartY ? 1 : Math.max(0, 1 - (y - fadeStartY) / fadeSpan);
           const isComment = line.trim().startsWith("#");
           const isDef = line.trim().startsWith("def ") || line.trim().startsWith("from ");
 
           ctx.fillStyle = isComment
-            ? `rgba(120, 195, 220, ${(0.22 * vFade * fadeIn).toFixed(3)})`
+            ? `rgba(120, 195, 220, ${(0.22 * vFade * fadeIn * alphaMult).toFixed(3)})`
             : isDef
-            ? `rgba(150, 210, 255, ${(0.25 * vFade * fadeIn).toFixed(3)})`
-            : `rgba(130, 185, 235, ${(0.18 * vFade * fadeIn).toFixed(3)})`;
+            ? `rgba(150, 210, 255, ${(0.25 * vFade * fadeIn * alphaMult).toFixed(3)})`
+            : `rgba(130, 185, 235, ${(0.18 * vFade * fadeIn * alphaMult).toFixed(3)})`;
 
           ctx.fillText(line, startX, y);
         }
@@ -743,7 +776,7 @@
       }
 
       function drawMountains() {
-        const horizonY = H * 0.66;
+        const { horizonY } = getViewMetrics();
         ctx.save();
         ctx.globalAlpha = 0.82;
         for (const m of mountainPeaks) {
@@ -801,12 +834,14 @@
 
       function drawGroundGlowAndRings(t, rotY, progress) {
         if (progress <= 0.01) return;
+        const { treePixelH } = getViewMetrics();
+        const sizeRatio = treePixelH / 435;
         const baseCenter = project3D(0, 0, 0, rotY);
 
         // Soft icy bloom beneath the tree
         ctx.save();
         ctx.globalCompositeOperation = "lighter";
-        const glowR = Math.min(W, H) * 0.34;
+        const glowR = treePixelH * 0.56;
         const g = ctx.createRadialGradient(
           baseCenter.x,
           baseCenter.y,
@@ -841,10 +876,10 @@
             }
             if (pass === 0) {
               ctx.strokeStyle = "rgba(110, 210, 255, 0.22)";
-              ctx.lineWidth = 4.2;
+              ctx.lineWidth = Math.max(2.4, 4.2 * sizeRatio);
             } else {
               ctx.strokeStyle = "rgba(225, 248, 255, 0.55)";
-              ctx.lineWidth = 1.25;
+              ctx.lineWidth = Math.max(0.9, 1.25 * sizeRatio);
             }
             ctx.stroke();
           }
@@ -858,7 +893,7 @@
           const tw = shimmer(gp.seed, t * gp.speed);
           const a = gp.baseAlpha * tw * ringAlpha;
           if (a < 0.03) continue;
-          const sz = gp.size * (p.scale / (Math.min(W, H) * 0.55)) * 2.6;
+          const sz = gp.size * (p.scale / 435) * 2.75;
           ctx.globalAlpha = Math.min(1, a);
           ctx.drawImage(SPRITES[gp.sprite], p.x - sz, p.y - sz, sz * 2, sz * 2);
         }
@@ -868,6 +903,8 @@
       // Draw continuous 3D glowing spiral ribbon (garland) with depth-aware brightness
       function drawGarland(t, rotY, progress) {
         if (progress <= 0.005) return;
+        const { treePixelH } = getViewMetrics();
+        const sizeRatio = treePixelH / 435;
         const maxH = Math.min(1, progress);
         const totalSegments = 320;
         const segs = Math.max(2, Math.floor(totalSegments * maxH));
@@ -884,10 +921,9 @@
           const p = project3D(Math.cos(ang) * r, h, Math.sin(ang) * r, rotY);
 
           if (prev) {
-            // Front-facing segments (z < 0 in camera view? Wait: pz = cy*sinP + rz*cosP, smaller rz is closer!)
             const zAvg = (prev.z + p.z) * 0.5;
             const depthFactor = Math.max(0.22, Math.min(1, 0.65 - zAvg * 1.15));
-            const widthScale = Math.max(0.45, 1 - h * 0.45);
+            const widthScale = Math.max(0.45, 1 - h * 0.45) * sizeRatio;
 
             // Outer cyan-white bloom stroke
             ctx.beginPath();
@@ -1132,7 +1168,6 @@
         // 1. Additive particle cone
         ctx.save();
         ctx.globalCompositeOperation = "lighter";
-        const refScale = Math.min(W, H) * 0.55;
 
         for (const p of treeParticles) {
           if (p.h > climbProgress) continue;
@@ -1149,12 +1184,12 @@
           const alpha = p.baseAlpha * tw * depthFade * reveal;
           if (alpha < 0.025) continue;
 
-          const sz = p.size * (proj.scale / refScale) * 2.4;
+          const sz = p.size * (proj.scale / 435) * 2.55;
           ctx.globalAlpha = Math.min(1, alpha);
           ctx.drawImage(SPRITES[p.sprite], proj.x - sz, proj.y - sz, sz * 2, sz * 2);
 
           // Tiny crisp diamond glint on sparkle particles
-          if (p.isSparkle && tw > 0.78 && sz > 3) {
+          if (p.isSparkle && tw > 0.78 && sz > 2.6) {
             ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.85).toFixed(3)})`;
             ctx.lineWidth = 0.8;
             const arm = sz * 1.15;
@@ -1186,7 +1221,7 @@
           for (const { o, proj } of projected) {
             const depthVis = Math.max(0.28, Math.min(1, 0.78 - proj.z * 1.15));
             const alpha = ornamentAlpha * depthVis;
-            const unit = (proj.scale / refScale) * Math.min(W, H) * 0.018 * o.scale;
+            const unit = (proj.scale / 435) * 13.5 * o.scale;
 
             if (o.type === "bell") {
               const sway = Math.sin(t * 1.8 + o.swaySeed) * 0.12;
@@ -1267,14 +1302,17 @@
       function drawGreetingText(alpha) {
         if (alpha <= 0.01) return;
         ctx.save();
-        const fontSize = Math.max(26, Math.min(58, W * (W < H ? 0.082 : 0.042)));
+        const isPortrait = W < H;
+        const fontSize = isPortrait
+          ? Math.max(26, Math.min(44, W * 0.082))
+          : Math.max(28, Math.min(58, W * 0.042));
         ctx.font = `italic 500 ${fontSize}px "Snell Roundhand", "Apple Chancery", "Palatino Linotype", "Book Antiqua", Georgia, "Times New Roman", serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
 
         const text = "Merry Christmas, Jolene";
         const tx = W * 0.5;
-        const ty = H * 0.875;
+        const ty = isPortrait ? H * 0.79 : H * 0.875;
 
         // Soft silver-cyan outer glow
         ctx.globalAlpha = alpha;
@@ -1289,13 +1327,15 @@
         ctx.fillText(text, tx, ty);
 
         // Delicate blessing subtitle for Jolene
-        const subSize = Math.max(12, Math.min(18, W * (W < H ? 0.032 : 0.013)));
+        const subSize = isPortrait
+          ? Math.max(12, Math.min(15.5, W * 0.032))
+          : Math.max(12, Math.min(18, W * 0.013));
         ctx.font = `italic 400 ${subSize}px "Palatino Linotype", "Book Antiqua", Georgia, serif`;
-        ctx.globalAlpha = alpha * 0.68;
+        ctx.globalAlpha = alpha * 0.72;
         ctx.shadowColor = "rgba(150, 215, 255, 0.55)";
         ctx.shadowBlur = 8;
         ctx.fillStyle = "rgba(218, 238, 255, 0.92)";
-        ctx.fillText("May your winter be filled with warmth, joy & starlight", tx, ty + fontSize * 0.72);
+        ctx.fillText("May your winter be filled with warmth, joy & starlight", tx, ty + fontSize * 0.76);
         ctx.restore();
       }
 
@@ -1361,7 +1401,8 @@
         } else {
           starPos = project3D(0, 1.015, 0, rotY);
         }
-        const starRadius = Math.max(12, Math.min(28, Math.min(W, H) * 0.032));
+        const { treePixelH } = getViewMetrics();
+        const starRadius = Math.max(15, Math.min(28, treePixelH * 0.058));
         drawTopStar(starPos.x, starPos.y, starRadius, t, flareStrength);
 
         // 9. Gravity-Curved Embers
